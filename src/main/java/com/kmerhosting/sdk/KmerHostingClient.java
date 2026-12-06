@@ -21,7 +21,7 @@ import java.util.UUID;
 /** Official, synchronous KmerHosting API v1 client. */
 public final class KmerHostingClient {
   private static final String DEFAULT_BASE_URL = "https://api.kmerhosting.com";
-  private static final String DEFAULT_DOMAIN_SEARCH_URL = "https://domain.kmerhosting.com";
+  private static final String DEFAULT_DOMAIN_SEARCH_URL = "https://api.kmerhosting.com";
 
   private final String apiKey;
   private final String baseUrl;
@@ -43,7 +43,7 @@ public final class KmerHostingClient {
     this(apiKey, baseUrl, timeout, httpClient, mapper, DEFAULT_DOMAIN_SEARCH_URL);
   }
 
-  /** Same as above, with the public domain search service URL (default https://domain.kmerhosting.com). */
+  /** Same as above, with the public domain search service URL (default https://api.kmerhosting.com). */
   public KmerHostingClient(String apiKey, String baseUrl, Duration timeout, HttpClient httpClient, ObjectMapper mapper, String domainSearchUrl) {
     this(apiKey, baseUrl, timeout, httpClient, mapper, domainSearchUrl, RetryPolicy.defaults());
   }
@@ -199,7 +199,7 @@ public final class KmerHostingClient {
     public DnsResource dns() { return new DnsResource(client); }
 
     /**
-     * Checks availability and price of 1 to 20 domains. Public endpoint on domain.kmerhosting.com:
+     * Checks availability and price of 1 to 20 domains. Public endpoint on api.kmerhosting.com:
      * no API key is sent; limited to 20 requests per IP per minute (a bulk search counts once).
      * Returns {"results": [...]}.
      */

@@ -39,6 +39,6 @@ try {
 
 // Tune or disable retries:
 var tuned = new KmerHostingClient(apiKey, "https://api.kmerhosting.com", Duration.ofSeconds(30),
-    HttpClient.newHttpClient(), new ObjectMapper(), "https://domain.kmerhosting.com",
+    HttpClient.newHttpClient(), new ObjectMapper(), "https://api.kmerhosting.com",
     RetryPolicy.defaults().withMaxAttempts(5)); // RetryPolicy.disabled() turns retries off
 ```
