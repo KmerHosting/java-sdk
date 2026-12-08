@@ -24,8 +24,6 @@ The SDK requires Java 17+ and returns Jackson `JsonNode` API envelopes.
 Source: https://github.com/KmerHosting/java-sdk
 API documentation: https://api.kmerhosting.com/docs
 
-License: Apache-2.0.
-
 ## Retries and rate limits
 
 Requests that fail with `429`, `502`, `503` or `504` are retried automatically (3 attempts in total) with exponential backoff and jitter. `Retry-After` is honored, and a write keeps the **same** `Idempotency-Key` on every attempt. When attempts run out on a 429 the client throws `KmerHostingRateLimitException` (a subclass of `KmerHostingApiException`):
@@ -42,3 +40,7 @@ var tuned = new KmerHostingClient(apiKey, "https://api.kmerhosting.com", Duratio
     HttpClient.newHttpClient(), new ObjectMapper(), "https://api.kmerhosting.com",
     RetryPolicy.defaults().withMaxAttempts(5)); // RetryPolicy.disabled() turns retries off
 ```
+
+## License
+
+The KmerHosting Java SDK is free software under the [Apache License 2.0](https://github.com/KmerHosting/java-sdk/blob/main/LICENSE).
