@@ -119,7 +119,13 @@ class KmerHostingClientTest {
           new Operation("kvm.snapshots.create", "POST", "/v1/kvm/instances/" + ID + "/snapshots", () -> client.kvm().snapshots().create(ID, java.util.Map.of("name", "test", "description", "snapshot"), "snapshot-create-1"), "snapshot"),
           new Operation("kvm.snapshots.update", "PATCH", "/v1/kvm/instances/" + ID + "/snapshots/" + RECORD_ID, () -> client.kvm().snapshots().update(ID, RECORD_ID, java.util.Map.of("name", "renamed"), "snapshot-update-1"), "renamed"),
           new Operation("kvm.snapshots.delete", "DELETE", "/v1/kvm/instances/" + ID + "/snapshots/" + RECORD_ID, () -> client.kvm().snapshots().delete(ID, RECORD_ID, "snapshot-delete-1"), null),
-          new Operation("kvm.snapshots.rollback", "POST", "/v1/kvm/instances/" + ID + "/snapshots/rollback", () -> client.kvm().snapshots().rollback(ID, RECORD_ID, "snapshot-rollback-1"), RECORD_ID)
+          new Operation("kvm.snapshots.rollback", "POST", "/v1/kvm/instances/" + ID + "/snapshots/rollback", () -> client.kvm().snapshots().rollback(ID, RECORD_ID, "snapshot-rollback-1"), RECORD_ID),
+          new Operation("billing.orders.list", "GET", "/v1/billing/orders", () -> client.billing().orders().list(), null),
+          new Operation("billing.orders.pay", "POST", "/v1/billing/orders/pay", () -> client.billing().orders().pay("pay-token", "order-pay-1"), "\"token\":\"pay-token\""),
+          new Operation("billing.recharges.list", "GET", "/v1/billing/recharges", () -> client.billing().recharges().list(), null),
+          new Operation("billing.recharges.create", "POST", "/v1/billing/recharges", () -> client.billing().recharges().create(10, "notchpay", List.of(ID), null), "\"retryOf\":[\"" + ID + "\"]"),
+          new Operation("billing.recharges.status", "GET", "/v1/billing/recharges/INV-1", () -> client.billing().recharges().status("INV-1"), null),
+          new Operation("billing.recharges.abandon", "POST", "/v1/billing/recharges/abandon", () -> client.billing().recharges().abandon(List.of(ID), null), "\"topupIds\":[\"" + ID + "\"]")
       );
 
       for (Operation operation : operations) {
@@ -134,7 +140,7 @@ class KmerHostingClientTest {
         }
         if (operation.bodyPart() != null) assertTrue(request.contains(operation.bodyPart()), () -> operation.name() + " request=" + request);
       }
-      assertEquals(42, requests.size());
+      assertEquals(48, requests.size());
 
       errorMode.set(true);
       KmerHostingApiException error = assertThrows(KmerHostingApiException.class, () -> client.account().get());
@@ -217,6 +223,67 @@ class KmerHostingClientTest {
     } finally {
       server.stop(0);
     }
+  }
+
+  @Test
+  void runsAnyOperationByName() throws IOException {
+    List<String> seen = new ArrayList<>();
+    HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    server.createContext("/", exchange -> {
+      String body = new String(exchange.getRequestBody().readAllBytes());
+      String query = exchange.getRequestURI().getRawQuery();
+      seen.add(exchange.getRequestMethod() + " " + exchange.getRequestURI().getRawPath() + (query == null ? "" : "?" + query)
+          + " auth=" + exchange.getRequestHeaders().containsKey("Authorization")
+          + " key=" + exchange.getRequestHeaders().containsKey("Idempotency-Key") + " " + body);
+      boolean pdf = exchange.getRequestURI().getRawPath().endsWith("/pdf");
+      byte[] response = (pdf ? "%PDF-1.7" : "{\"data\":{\"ok\":true}}").getBytes();
+      exchange.getResponseHeaders().add("Content-Type", pdf ? "application/pdf" : "application/json");
+      exchange.sendResponseHeaders(200, response.length);
+      exchange.getResponseBody().write(response);
+      exchange.close();
+    });
+    server.start();
+    try {
+      KmerHostingClient client = new KmerHostingClient("kh_live_test", "http://127.0.0.1:" + server.getAddress().getPort(), Duration.ofSeconds(5), HttpClient.newHttpClient(), new ObjectMapper());
+      assertTrue(client.call("lxc.instances.read", CallArgs.create().param("serviceId", "a b/c")).path("data").path("ok").asBoolean());
+      client.call("billing.orders.list", CallArgs.create().field("status", "pending"));
+      client.call("billing.orders.pay", CallArgs.create().field("token", "t"));
+      client.call("health");
+      RawResponse pdf = client.callRaw("billing.documents.pdf", CallArgs.create().param("documentId", "INV-1"));
+      assertEquals("%PDF-1.7", new String(pdf.body()));
+      assertEquals("application/pdf", pdf.contentType());
+      assertEquals(List.of(
+          "GET /v1/lxc/instances/a%20b%2Fc auth=true key=false ",
+          "GET /v1/billing/orders?status=pending auth=true key=false ",
+          "POST /v1/billing/orders/pay auth=true key=true {\"token\":\"t\"}",
+          "GET /health auth=false key=false ",
+          "GET /v1/billing/documents/INV-1/pdf auth=true key=false "), seen);
+
+      assertTrue(assertThrows(IllegalArgumentException.class, () -> client.call("billing.orders.pay")).getMessage().contains("the field token is required"));
+      assertTrue(assertThrows(IllegalArgumentException.class, () -> client.call("lxc.instances.read")).getMessage().contains("the path parameter serviceId is missing"));
+      assertTrue(assertThrows(IllegalArgumentException.class, () -> client.call("no.such.operation")).getMessage().contains("Unknown KmerHosting operation"));
+      assertEquals(5, seen.size());
+    } finally {
+      server.stop(0);
+    }
+  }
+
+  @Test
+  void theOperationTableMatchesTheOpenApiCopy() throws IOException {
+    com.fasterxml.jackson.databind.JsonNode spec = new ObjectMapper().readTree(new java.io.File("openapi/openapi.json"));
+    List<String> inSpec = new ArrayList<>();
+    spec.path("paths").fields().forEachRemaining(path -> path.getValue().fields().forEachRemaining(method -> {
+      if (List.of("get", "post", "put", "patch", "delete").contains(method.getKey())) {
+        inSpec.add(method.getKey().toUpperCase(Locale.ROOT) + " " + path.getKey() + " " + method.getValue().path("operationId").asText());
+      }
+    }));
+    List<String> inTable = new ArrayList<>(Operations.all().stream().map(op -> op.method() + " " + op.path() + " " + op.id()).toList());
+    java.util.Collections.sort(inSpec);
+    java.util.Collections.sort(inTable);
+    assertEquals(inSpec, inTable);
+    assertTrue(Operations.find("billing.orders.pay").orElseThrow().spendsCredit());
+    assertTrue(!Operations.find("billing.recharges.create").orElseThrow().spendsCredit());
+    assertTrue(Operations.byTag("billing").stream().anyMatch(op -> op.name().equals("billing.orders.list")));
   }
 
   private static void respond(HttpExchange exchange, List<String> requests, AtomicBoolean errorMode, AtomicBoolean malformedMode) throws IOException {
