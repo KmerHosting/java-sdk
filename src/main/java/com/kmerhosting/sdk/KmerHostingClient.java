@@ -14,6 +14,8 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -69,6 +71,72 @@ public final class KmerHostingClient {
   public HostingResource hosting() { return new HostingResource(this); }
   public LxcResource lxc() { return new LxcResource(this); }
   public KvmResource kvm() { return new KvmResource(this); }
+  public BillingResource billing() { return new BillingResource(this); }
+
+  /**
+   * Runs any operation of the API by its name or {@code operationId} and returns the parsed answer.
+   * A change gets an {@code Idempotency-Key} unless you pass your own. The full list of operations is
+   * in the API reference: https://api.kmerhosting.com/docs
+   */
+  public JsonNode call(String operation, CallArgs args) {
+    return parse(new String(callRaw(operation, args).body(), StandardCharsets.UTF_8));
+  }
+
+  /** Runs an operation that takes no arguments. */
+  public JsonNode call(String operation) {
+    return call(operation, CallArgs.create());
+  }
+
+  /** Like {@link #call}, but returns the answer as it came, for files such as invoice PDFs. */
+  public RawResponse callRaw(String operation, CallArgs args) {
+    BuiltRequest request = buildRequest(operation, args == null ? CallArgs.create() : args);
+    HttpResponse<byte[]> response = send(request.method(), baseUrl + request.pathAndQuery(), request.body(), request.idempotencyKey(), !request.isPublic());
+    return new RawResponse(response.statusCode(), response.headers().firstValue("Content-Type").orElse(null),
+        response.headers().firstValue("X-Request-Id").orElse(null), response.body());
+  }
+
+  /** The request of an operation: method, path with its query, body and idempotency key. */
+  public record BuiltRequest(String method, String pathAndQuery, Map<String, Object> body, String idempotencyKey, boolean isPublic) {}
+
+  /**
+   * Builds the request of an operation. A missing path parameter or required field throws
+   * {@link IllegalArgumentException} before anything is sent.
+   */
+  public static BuiltRequest buildRequest(String name, CallArgs args) {
+    Operation op = Operations.find(name).orElseThrow(() -> new IllegalArgumentException("Unknown KmerHosting operation: " + name + "."));
+    String path = op.path();
+    for (String param : op.params()) {
+      String value = args.params.get(param);
+      if (value == null || value.isEmpty()) throw new IllegalArgumentException(op.name() + ": the path parameter " + param + " is missing.");
+      path = path.replace("{" + param + "}", id(value));
+    }
+    boolean get = op.method().equals("GET") || op.method().equals("HEAD");
+    Map<String, Object> query = new LinkedHashMap<>(args.query);
+    Map<String, Object> body = null;
+    if (get) {
+      query.putAll(args.body);
+    } else {
+      body = new LinkedHashMap<>(args.body);
+    }
+    Map<String, Object> holder = get ? query : body;
+    for (Operation.Field field : op.fields()) {
+      if (field.required() && holder.get(field.name()) == null) throw new IllegalArgumentException(op.name() + ": the field " + field.name() + " is required.");
+    }
+    for (Operation.Field field : op.query()) {
+      if (field.required() && query.get(field.name()) == null) throw new IllegalArgumentException(op.name() + ": the query member " + field.name() + " is required.");
+    }
+    List<String> pairs = new ArrayList<>();
+    query.forEach((key, value) -> {
+      if (value == null) return;
+      Iterable<?> items = value instanceof Iterable<?> list ? list : List.of(value);
+      for (Object item : items) {
+        if (item != null) pairs.add(id(key) + "=" + id(String.valueOf(item)));
+      }
+    });
+    String pathAndQuery = pairs.isEmpty() ? path : path + "?" + String.join("&", pairs);
+    String key = op.write() ? (args.idempotencyKey == null || args.idempotencyKey.isBlank() ? UUID.randomUUID().toString() : args.idempotencyKey) : null;
+    return new BuiltRequest(op.method(), pathAndQuery, body, key, op.isPublic());
+  }
 
   JsonNode get(String path) { return request("GET", path, null, null); }
 
@@ -83,6 +151,10 @@ public final class KmerHostingClient {
   }
 
   private JsonNode request(String method, String url, Object payload, String idempotencyKey, boolean authenticated) {
+    return parse(new String(send(method, url, payload, idempotencyKey, authenticated).body(), StandardCharsets.UTF_8));
+  }
+
+  private HttpResponse<byte[]> send(String method, String url, Object payload, String idempotencyKey, boolean authenticated) {
     try {
       HttpRequest.BodyPublisher body = payload == null
           ? HttpRequest.BodyPublishers.noBody()
@@ -94,17 +166,17 @@ public final class KmerHostingClient {
       if (payload != null) builder.header("Content-Type", "application/json");
       if (idempotencyKey != null) builder.header("Idempotency-Key", idempotencyKey);
       HttpRequest httpRequest = builder.method(method, body).build();
-      HttpResponse<String> response;
+      HttpResponse<byte[]> response;
       int attempt = 1;
       while (true) {
         // The request (headers and body, including the Idempotency-Key) is reused unchanged on every attempt.
-        response = httpClient.send(httpRequest, HttpResponse.BodyHandlers.ofString());
+        response = httpClient.send(httpRequest, HttpResponse.BodyHandlers.ofByteArray());
         if (!RetryPolicy.retryable(response.statusCode()) || attempt >= retryPolicy.maxAttempts()) break;
         retryPolicy.sleep(retryPolicy.delay(attempt, retryAfter(response)));
         attempt++;
       }
-      JsonNode parsed = parse(response.body());
       if (response.statusCode() < 200 || response.statusCode() >= 300) {
+        JsonNode parsed = parse(new String(response.body(), StandardCharsets.UTF_8));
         JsonNode error = parsed.path("error");
         if (error.isTextual()) {
           // The public domain-search service answers {"error": "<code>", "message": "..."}.
@@ -129,7 +201,7 @@ public final class KmerHostingClient {
             parsed
         );
       }
-      return parsed;
+      return response;
     } catch (JsonProcessingException error) {
       throw new IllegalArgumentException("The request body cannot be serialized as JSON.", error);
     } catch (IOException error) {
@@ -314,6 +386,48 @@ public final class KmerHostingClient {
     }
     public JsonNode rollback(String serviceId, String snapshotId, String idempotencyKey) {
       return client.mutate("POST", "/v1/kvm/instances/" + id(serviceId) + "/snapshots/rollback", Map.of("snapshotId", snapshotId), idempotencyKey);
+    }
+  }
+
+  /** Pending orders and credit recharges, failed ones included. */
+  public static final class BillingResource {
+    private final KmerHostingClient client;
+    BillingResource(KmerHostingClient client) { this.client = client; }
+    public OrdersResource orders() { return new OrdersResource(client); }
+    public RechargesResource recharges() { return new RechargesResource(client); }
+  }
+
+  public static final class OrdersResource {
+    private final KmerHostingClient client;
+    OrdersResource(KmerHostingClient client) { this.client = client; }
+    /** Pending orders, each with its payment link, until paid or failed after 14 days. */
+    public JsonNode list() { return client.call("billing.orders.list"); }
+    /** Pays a pending order from the account credit. Needs the {@code orders:write} scope. */
+    public JsonNode pay(String token, String idempotencyKey) {
+      return client.call("billing.orders.pay", CallArgs.create().field("token", token).idempotencyKey(idempotencyKey));
+    }
+  }
+
+  public static final class RechargesResource {
+    private final KmerHostingClient client;
+    RechargesResource(KmerHostingClient client) { this.client = client; }
+    /** Credit recharges, failed ones included. */
+    public JsonNode list() { return client.call("billing.recharges.list"); }
+    /**
+     * Starts a recharge ({@code camerpay}, {@code paypal}, {@code notchpay}, {@code camerpay_momo}) and
+     * returns its payment link. {@code retryOf} lists the failed recharges it replaces (may be empty).
+     */
+    public JsonNode create(Number amountUsd, String gateway, List<String> retryOf, String idempotencyKey) {
+      CallArgs args = CallArgs.create().field("amountUsd", amountUsd).field("gateway", gateway).idempotencyKey(idempotencyKey);
+      if (retryOf != null && !retryOf.isEmpty()) args.field("retryOf", retryOf);
+      return client.call("billing.recharges.create", args);
+    }
+    public JsonNode status(String invoiceId) {
+      return client.call("billing.recharges.status", CallArgs.create().param("invoiceId", invoiceId));
+    }
+    /** Marks failed recharges abandoned. */
+    public JsonNode abandon(List<String> topupIds, String idempotencyKey) {
+      return client.call("billing.recharges.abandon", CallArgs.create().field("topupIds", topupIds).idempotencyKey(idempotencyKey));
     }
   }
 }
