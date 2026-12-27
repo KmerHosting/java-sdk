@@ -97,6 +97,7 @@ class KmerHostingClientTest {
           new Operation("hosting.stats", "GET", "/v1/hosting/services/" + ID + "/stats", () -> client.hosting().stats(ID), null),
           new Operation("hosting.panelAccess", "POST", "/v1/hosting/services/" + ID + "/panel-access", () -> client.hosting().createPanelAccess(ID, "filemanager", "hosting-panel-1"), "filemanager"),
           new Operation("lxc.list", "GET", "/v1/lxc/instances", () -> client.lxc().list(), null),
+          new Operation("lxc.usage", "GET", "/v1/lxc/usage", () -> client.lxc().usage(), null),
           new Operation("lxc.get", "GET", "/v1/lxc/instances/" + ID, () -> client.lxc().get(ID), null),
           new Operation("lxc.metrics", "GET", "/v1/lxc/instances/" + ID + "/metrics", () -> client.lxc().metrics(ID), null),
           new Operation("lxc.action", "POST", "/v1/lxc/instances/" + ID + "/actions", () -> client.lxc().action(ID, "restart", "lxc-action-1"), "restart"),
@@ -140,7 +141,7 @@ class KmerHostingClientTest {
         }
         if (operation.bodyPart() != null) assertTrue(request.contains(operation.bodyPart()), () -> operation.name() + " request=" + request);
       }
-      assertEquals(48, requests.size());
+      assertEquals(49, requests.size());
 
       errorMode.set(true);
       KmerHostingApiException error = assertThrows(KmerHostingApiException.class, () -> client.account().get());
@@ -226,6 +227,57 @@ class KmerHostingClientTest {
   }
 
   @Test
+  void doesNotRetryAnOperationQuotaAndExposesRetryAfter() throws IOException {
+    AtomicInteger calls = new AtomicInteger();
+    HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    server.createContext("/", exchange -> {
+      calls.incrementAndGet();
+      exchange.getRequestBody().readAllBytes();
+      exchange.getResponseHeaders().add("Retry-After", "3600");
+      String response = "{\"error\":{\"code\":\"operation_quota_exceeded\",\"message\":\"Daily cap reached.\",\"request_id\":\"r3\"}}";
+      exchange.sendResponseHeaders(429, response.getBytes().length);
+      exchange.getResponseBody().write(response.getBytes());
+      exchange.close();
+    });
+    server.start();
+    try {
+      List<Duration> waits = new ArrayList<>();
+      KmerHostingClient client = new KmerHostingClient("kh_live_test", "http://127.0.0.1:" + server.getAddress().getPort(), Duration.ofSeconds(5),
+          HttpClient.newHttpClient(), new ObjectMapper(), "http://127.0.0.1:1", RetryPolicy.defaults().withSleeper(waits::add));
+      KmerHostingRateLimitException error = assertThrows(KmerHostingRateLimitException.class, () -> client.lxc().reinstall(ID, "ubuntu-24.04", null));
+      assertEquals(1, calls.get());
+      assertTrue(waits.isEmpty());
+      assertTrue(error.quotaExceeded());
+      assertEquals("operation_quota_exceeded", error.code());
+      assertEquals(Duration.ofHours(1), error.retryAfter());
+    } finally {
+      server.stop(0);
+    }
+  }
+
+  @Test
+  void freePlansStayInTheDashboard() throws IOException {
+    HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    server.createContext("/", exchange -> {
+      exchange.getRequestBody().readAllBytes();
+      String response = "{\"error\":{\"code\":\"free_plan_dashboard_only\",\"message\":\"Free plans are managed in the Dashboard.\"}}";
+      exchange.sendResponseHeaders(403, response.getBytes().length);
+      exchange.getResponseBody().write(response.getBytes());
+      exchange.close();
+    });
+    server.start();
+    try {
+      KmerHostingClient client = new KmerHostingClient("kh_live_test", "http://127.0.0.1:" + server.getAddress().getPort(), Duration.ofSeconds(5), HttpClient.newHttpClient(), new ObjectMapper());
+      KmerHostingApiException error = assertThrows(KmerHostingApiException.class, () -> client.lxc().action(ID, "restart", null));
+      assertEquals(403, error.status());
+      assertEquals("free_plan_dashboard_only", error.code());
+      assertTrue(!(error instanceof KmerHostingRateLimitException));
+    } finally {
+      server.stop(0);
+    }
+  }
+
+  @Test
   void runsAnyOperationByName() throws IOException {
     List<String> seen = new ArrayList<>();
     HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -284,6 +336,11 @@ class KmerHostingClientTest {
     assertTrue(Operations.find("billing.orders.pay").orElseThrow().spendsCredit());
     assertTrue(!Operations.find("billing.recharges.create").orElseThrow().spendsCredit());
     assertTrue(Operations.byTag("billing").stream().anyMatch(op -> op.name().equals("billing.orders.list")));
+    assertEquals(231, Operations.all().size());
+    assertTrue(Operations.find("lxc.usage").isPresent());
+    for (String removed : List.of("referral.attach", "support.tickets.rate", "billing.refunds.create", "partner.activate", "affiliate.payouts.request")) {
+      assertTrue(Operations.find(removed).isEmpty(), removed);
+    }
   }
 
   private static void respond(HttpExchange exchange, List<String> requests, AtomicBoolean errorMode, AtomicBoolean malformedMode) throws IOException {

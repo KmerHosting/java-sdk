@@ -172,6 +172,8 @@ public final class KmerHostingClient {
         // The request (headers and body, including the Idempotency-Key) is reused unchanged on every attempt.
         response = httpClient.send(httpRequest, HttpResponse.BodyHandlers.ofByteArray());
         if (!RetryPolicy.retryable(response.statusCode()) || attempt >= retryPolicy.maxAttempts()) break;
+        // A per-account operation quota lasts far longer than a retry could wait: give up at once.
+        if (response.statusCode() == 429 && KmerHostingRateLimitException.OPERATION_QUOTA_EXCEEDED.equals(errorCode(response))) break;
         retryPolicy.sleep(retryPolicy.delay(attempt, retryAfter(response)));
         attempt++;
       }
@@ -226,6 +228,11 @@ public final class KmerHostingClient {
         return null;
       }
     }
+  }
+
+  private String errorCode(HttpResponse<byte[]> response) {
+    JsonNode error = parse(new String(response.body(), StandardCharsets.UTF_8)).path("error");
+    return error.isTextual() ? error.asText() : error.path("code").asText(null);
   }
 
   private static Integer intHeader(HttpResponse<?> response, String name) {
@@ -333,6 +340,8 @@ public final class KmerHostingClient {
     private final KmerHostingClient client;
     LxcResource(KmerHostingClient client) { this.client = client; }
     public JsonNode list() { return client.get("/v1/lxc/instances"); }
+    /** Last saved usage of each VPS of the account: processor, memory, disk and traffic. */
+    public JsonNode usage() { return client.get("/v1/lxc/usage"); }
     public JsonNode get(String serviceId) { return client.get("/v1/lxc/instances/" + id(serviceId)); }
     public JsonNode metrics(String serviceId) { return client.get("/v1/lxc/instances/" + id(serviceId) + "/metrics"); }
     public JsonNode action(String serviceId, String action, String idempotencyKey) { return client.mutate("POST", "/v1/lxc/instances/" + id(serviceId) + "/actions", Map.of("action", action), idempotencyKey); }

@@ -20,10 +20,9 @@
 
 ---
 
-The official Java client for the [KmerHosting API](https://api.kmerhosting.com/docs). Everything a
-customer can do in the KmerHosting Dashboard for their own account: account, support, billing,
-credit recharges and pending orders, Domains, Email Hosting, Shared Hosting, LXC and KVM servers,
-the partner, reseller and affiliate programs. Synchronous, on `java.net.http` and Jackson.
+The official Java client for the [KmerHosting API](https://api.kmerhosting.com/docs). Manage your
+KmerHosting services from Java: domains, DNS, email, hosting, VPS, billing and support. Some actions
+stay in the Dashboard on purpose. Synchronous, on `java.net.http` and Jackson.
 
 ## Install
 
@@ -31,7 +30,7 @@ the partner, reseller and affiliate programs. Synchronous, on `java.net.http` an
 <dependency>
   <groupId>com.kmerhosting</groupId>
   <artifactId>kmerhosting-sdk</artifactId>
-  <version>0.5.0</version>
+  <version>0.6.0</version>
 </dependency>
 ```
 
@@ -49,7 +48,7 @@ var instance = client.call("lxc.instances.read", CallArgs.create().param("servic
 ```
 
 - **Typed methods:** `account()`, `services()`, `domains()` (DNS, search), `email()`, `hosting()`,
-  `lxc()`, `kvm()` and `billing()`. Answers are Jackson `JsonNode` envelopes.
+  `lxc()` (with `usage()` for every VPS at once), `kvm()` and `billing()`. Answers are Jackson `JsonNode` envelopes.
 - **Every operation:** `client.call(name, CallArgs)` runs any operation by its name or
   `operationId`; `Operations.byTag("billing")` lists them. The full list, with fields and scopes, is
   in the [API reference](https://api.kmerhosting.com/docs).
@@ -70,13 +69,26 @@ var instance = client.call("lxc.instances.read", CallArgs.create().param("servic
   link. A list of ids in `retryOf` retries failed recharges, `billing().recharges().abandon(ids, null)`
   drops them.
 
+## Limits
+
+Some actions stay in the Dashboard on purpose: account security, free plans, refund requests,
+payouts, referrals and partner agreements.
+
+- **Free plans:** a free plan can't be ordered through the API, and free hosting or a Free VPS is
+  read-only there. A change answers `403` with the code `free_plan_dashboard_only`; make it in the
+  Dashboard.
+- **Operation caps:** some operations are capped per account. Past the cap the API answers `429` with
+  the code `operation_quota_exceeded` and a `Retry-After`. The client throws
+  `KmerHostingRateLimitException` at once, without retrying; `quotaExceeded()` is true and
+  `retryAfter()` says when to try again.
+
 ## Errors and retries
 
 - **Errors:** `KmerHostingApiException` carries `status()`, `code()` (such as `insufficient_scope` or
   `insufficient_credit`), the message and `requestId()`. A missing path parameter or required field
   throws `IllegalArgumentException` before anything is sent.
-- **Retries:** `429`, `502`, `503` and `504` are retried 3 times with backoff, honoring
-  `Retry-After`; a change keeps the same `Idempotency-Key`. `KmerHostingRateLimitException` adds
+- **Retries:** `429` (except `operation_quota_exceeded`), `502`, `503` and `504` are retried 3 times
+  with backoff, honoring `Retry-After`; a change keeps the same `Idempotency-Key`. `KmerHostingRateLimitException` adds
   `retryAfter()`. Pass `RetryPolicy.disabled()` to the full constructor to turn retries off.
 - **Keys:** kept in memory only, never logged.
 
