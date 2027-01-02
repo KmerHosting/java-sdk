@@ -336,7 +336,7 @@ class KmerHostingClientTest {
     assertTrue(Operations.find("billing.orders.pay").orElseThrow().spendsCredit());
     assertTrue(!Operations.find("billing.recharges.create").orElseThrow().spendsCredit());
     assertTrue(Operations.byTag("billing").stream().anyMatch(op -> op.name().equals("billing.orders.list")));
-    assertEquals(231, Operations.all().size());
+    assertEquals(240, Operations.all().size());
     assertTrue(Operations.find("lxc.usage").isPresent());
     for (String removed : List.of("referral.attach", "support.tickets.rate", "billing.refunds.create", "partner.activate", "affiliate.payouts.request")) {
       assertTrue(Operations.find(removed).isEmpty(), removed);

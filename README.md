@@ -30,7 +30,7 @@ stay in the Dashboard on purpose. Synchronous, on `java.net.http` and Jackson.
 <dependency>
   <groupId>com.kmerhosting</groupId>
   <artifactId>kmerhosting-sdk</artifactId>
-  <version>0.6.0</version>
+  <version>0.7.0</version>
 </dependency>
 ```
 
@@ -43,7 +43,7 @@ var client = new KmerHostingClient(); // reads KMERHOSTING_API_KEY
 
 var services = client.services().list();
 var orders = client.billing().orders().list();
-var ticket = client.call("support.tickets.create", CallArgs.create().field("subject", "DNS").field("message", "Hello"));
+var ticket = client.call("support.tickets.create", CallArgs.create().field("recipient", "support@kmerhosting.com").field("subject", "DNS").field("message", "Hello"));
 var instance = client.call("lxc.instances.read", CallArgs.create().param("serviceId", "8c1f0d4e-..."));
 ```
 
